@@ -14,7 +14,7 @@ env:
   APT_COMPONENT: main     # component, совпадает с настройкой Nexus
   PKG_NAME: syspulse
   NEXUS_REPO: syspulse
-  NEXUS_HOST: "192.168.1.64"
+  NEXUS_HOST: "127.0.0.1"
 
 jobs:
   build-publish-verify:
@@ -100,7 +100,7 @@ jobs:
           set -euo pipefail
           echo "Installing syspulse from Nexus inside a clean ubuntu:22.04..."
           docker run --rm -i \
-            -e NEXUS_HOST="${NEXUS_HOST}" \
+            -e NEXUS_HOST="host.docker.internal" \
             -e APT_DIST="${APT_DIST}" \
             -e APT_COMPONENT="${APT_COMPONENT}" \
             -e NEXUS_REPO="${NEXUS_REPO}" \
