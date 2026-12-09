@@ -97,7 +97,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "Installing syspulse from Nexus inside a clean ubuntu:22.04..."
-          docker run --rm -i \
+          docker run --rm -i --platform linux/amd64 \
             -e NEXUS_HOST="host.docker.internal" \
             -e APT_DIST="${APT_DIST}" \
             -e APT_COMPONENT="${APT_COMPONENT}" \
