@@ -84,13 +84,11 @@ jobs:
         run: |
           set -euo pipefail
           DEB=$(basename "${{ steps.pack.outputs.deb_path }}")
-          # Стандартный Debian-путь deploy-загрузки в hosted APT Nexus:
-          # /repository/<repo>/deb/binary/<dist>/<component>/<binary>/binary/<arch>/<file>.deb
-          URL="http://${NEXUS_HOST}:8081/repository/${NEXUS_REPO}/deb/binary/${APT_DIST}/${APT_COMPONENT}/${PKG_NAME}/binary/amd64/${DEB}"
+          # Nexus 3 принимает загрузку компонента hosted APT через REST API.
+          URL="http://${NEXUS_HOST}:8081/service/rest/v1/components?repository=${NEXUS_REPO}"
           curl --fail --silent --show-error --retry 3 \
             --user "${NEXUS_USER}:${NEXUS_PASSWORD}" \
-            -H "Content-Type: application/vnd.debian.binary-package" \
-            --upload-file "${{ steps.pack.outputs.deb_path }}" \
+            -F "apt.asset=@${{ steps.pack.outputs.deb_path }};filename=${DEB}" \
             "${URL}"
           echo "Package ${DEB} deployed to Nexus APT repository '${NEXUS_REPO}'."
 
