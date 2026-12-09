@@ -14,6 +14,7 @@ env:
   APT_COMPONENT: main     # component, совпадает с настройкой Nexus
   PKG_NAME: syspulse
   NEXUS_REPO: syspulse
+  NEXUS_HOST: "192.168.1.64"
 
 jobs:
   build-publish-verify:
@@ -78,7 +79,6 @@ jobs:
       # ── 3. Публикация в Nexus (APT deploy) ───────────────────────────
       - name: Upload .deb to Nexus (APT deploy)
         env:
-          NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
           NEXUS_USER: ${{ secrets.NEXUS_USER }}
           NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
         run: |
@@ -96,8 +96,6 @@ jobs:
 
       # ── 4. Верификация установки через apt в чистом Ubuntu ──────────
       - name: Verify install via apt in Ubuntu container
-        env:
-          NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
         run: |
           set -euo pipefail
           echo "Installing syspulse from Nexus inside a clean ubuntu:22.04..."
