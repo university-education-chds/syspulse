@@ -1,0 +1,133 @@
+# CI/CD: сборка .deb, публикация в Nexus hosted APT и проверка установки через apt.
+# События: push в release и ручной запуск (workflow_dispatch).
+# Выполняется на self-hosted раннере (база из Практики №3).
+name: Build & Publish syspulse .deb to Nexus (APT)
+
+on:
+  push:
+    branches: ["release"]
+  workflow_dispatch:
+
+env:
+  GO_VERSION: "1.21"
+  APT_DIST: stable        # distribution, совпадает с настройкой Nexus
+  APT_COMPONENT: main     # component, совпадает с настройкой Nexus
+  PKG_NAME: syspulse
+  NEXUS_REPO: syspulse
+
+jobs:
+  build-publish-verify:
+    name: Build -> Package -> Publish -> Verify (self-hosted)
+    runs-on: self-hosted
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # ── 1. Сборка статического бинарника ─────────────────────────────
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Build static Linux binary
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+            go build -trimpath -ldflags "-s -w" -o dist/${PKG_NAME} .
+          file dist/${PKG_NAME}
+          echo "Binary built: $(ls -lh dist/${PKG_NAME})"
+
+      # ── 2. Упаковка в .deb ───────────────────────────────────────────
+      - name: Package as .deb
+        id: pack
+        run: |
+          set -euo pipefail
+          # Версия берётся из кода, чтобы исключить рассинхронизацию с control
+          VER=$(sed -n 's/^const Version = "\([0-9][0-9.]*\)"$/\1/p' main.go)
+          test -n "${VER}"
+          echo "Building package ${PKG_NAME} version ${VER}"
+
+          ROOT="build/${PKG_NAME}_${VER}"
+          rm -rf build
+          mkdir -p "${ROOT}/DEBIAN" "${ROOT}/usr/bin"
+          cp dist/${PKG_NAME} "${ROOT}/usr/bin/${PKG_NAME}"
+          chmod 755 "${ROOT}/usr/bin/${PKG_NAME}"
+
+          cat > "${ROOT}/DEBIAN/control" <<EOF
+          Package: ${PKG_NAME}
+          Version: ${VER}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: DevOps Team <devops@example.com>
+          Description: Lightweight CLI tool for a system health snapshot
+           Reads /proc and reports uptime, load average and memory info.
+          Depends: libc6 (>= 2.17)
+          EOF
+
+          DEB="dist/${PKG_NAME}_${VER}_amd64.deb"
+          dpkg-deb --build --root-owner-group "${ROOT}" "${DEB}"
+          echo "---- package info ----"
+          dpkg-deb -I "${DEB}"
+
+          echo "pkg_ver=${VER}" >> "$GITHUB_OUTPUT"
+          echo "deb_path=${DEB}" >> "$GITHUB_OUTPUT"
+
+      # ── 3. Публикация в Nexus (APT deploy) ───────────────────────────
+      - name: Upload .deb to Nexus (APT deploy)
+        env:
+          NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
+          NEXUS_USER: ${{ secrets.NEXUS_USER }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+        run: |
+          set -euo pipefail
+          DEB=$(basename "${{ steps.pack.outputs.deb_path }}")
+          # Стандартный Debian-путь deploy-загрузки в hosted APT Nexus:
+          # /repository/<repo>/deb/binary/<dist>/<component>/<binary>/binary/<arch>/<file>.deb
+          URL="http://${NEXUS_HOST}:8081/repository/${NEXUS_REPO}/deb/binary/${APT_DIST}/${APT_COMPONENT}/${PKG_NAME}/binary/amd64/${DEB}"
+          curl --fail --silent --show-error --retry 3 \
+            --user "${NEXUS_USER}:${NEXUS_PASSWORD}" \
+            -H "Content-Type: application/vnd.debian.binary-package" \
+            --upload-file "${{ steps.pack.outputs.deb_path }}" \
+            "${URL}"
+          echo "Package ${DEB} deployed to Nexus APT repository '${NEXUS_REPO}'."
+
+      # ── 4. Верификация установки через apt в чистом Ubuntu ──────────
+      - name: Verify install via apt in Ubuntu container
+        env:
+          NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
+        run: |
+          set -euo pipefail
+          echo "Installing syspulse from Nexus inside a clean ubuntu:22.04..."
+          docker run --rm -i \
+            -e NEXUS_HOST="${NEXUS_HOST}" \
+            -e APT_DIST="${APT_DIST}" \
+            -e APT_COMPONENT="${APT_COMPONENT}" \
+            -e NEXUS_REPO="${NEXUS_REPO}" \
+            ubuntu:22.04 bash -c '
+              set -euo pipefail
+              apt-get update -y
+              apt-get install -y --no-install-recommends ca-certificates curl
+              # Регистрируем Nexus как APT-источник (trusted=yes — без GPG-ключа)
+              echo "deb [trusted=yes] http://${NEXUS_HOST}:8081/repository/${NEXUS_REPO}/ ${APT_DIST} ${APT_COMPONENT}" \
+                > /etc/apt/sources.list.d/syspulse.list
+              apt-get update
+              apt-get install -y syspulse
+              echo "---- package info ----"
+              dpkg -s syspulse | grep -E "^(Package|Version|Architecture)"
+              echo "---- run app ----"
+              syspulse --version
+              syspulse
+            '
+          echo "Verification passed: syspulse installed from Nexus and runs correctly."
+
+      # ── 5. Артефакты (для аудита) ────────────────────────────────────
+      - name: Save .deb as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: syspulse-deb
+          path: dist/*.deb
+          retention-days: 7
